@@ -180,14 +180,45 @@ def extract_terms_entries(terms_raw: Any, section_hint: str = "") -> list[dict[s
 
 
 def _extract_formula_symbols(task_text: str, edits: list[dict[str, Any]]) -> list[str]:
-    corpus = task_text + "\n" + "\n".join(
-        f"{e.get('original_text', '')} {e.get('target_text', '')}" for e in edits
-    )
-    found: list[str] = []
-    seen: set[str] = set()
-    for m in FORMULA_SYMBOL_RE.finditer(corpus):
+    """Extract symbols/formulas to preserve verbatim ONLY from target_text and non-replaced text.
+
+    Never includes deprecated/wrong symbols from replaced or deleted original_text.
+    """
+    target_tokens: list[str] = []
+    target_set: set[str] = set()
+    replaced_or_deleted_originals: set[str] = set()
+
+    for e in edits:
+        act = str(e.get("action", "replace")).strip().lower()
+        orig = str(e.get("original_text", ""))
+        tgt = str(e.get("target_text", ""))
+        if act in ("replace", "translate", "delete"):
+            for m in FORMULA_SYMBOL_RE.finditer(orig):
+                tok = m.group(0).strip()
+                if tok:
+                    replaced_or_deleted_originals.add(tok)
+        if act != "delete" and tgt:
+            for m in FORMULA_SYMBOL_RE.finditer(tgt):
+                tok = m.group(0).strip()
+                if tok and tok not in target_set:
+                    target_set.add(tok)
+                    target_tokens.append(tok)
+        if act in ("keep", "protected") and orig:
+            for m in FORMULA_SYMBOL_RE.finditer(orig):
+                tok = m.group(0).strip()
+                if tok and tok not in target_set:
+                    target_set.add(tok)
+                    target_tokens.append(tok)
+
+    # Symbols explicitly dropped/replaced (and not also present in any target_text) are strictly excluded
+    forbidden = replaced_or_deleted_originals - target_set
+
+    # Also capture untouched preservation symbols mentioned in task_text (excluding forbidden old symbols)
+    found = list(target_tokens)
+    seen = set(target_set)
+    for m in FORMULA_SYMBOL_RE.finditer(task_text):
         tok = m.group(0).strip()
-        if tok and tok not in seen:
+        if tok and tok not in seen and tok not in forbidden:
             seen.add(tok)
             found.append(tok)
     return found

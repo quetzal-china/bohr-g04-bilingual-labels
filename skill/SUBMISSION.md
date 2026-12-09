@@ -33,7 +33,7 @@
 
 已基于 4 个公开 `case.json`（`G04-R01` ~ `G04-R04`）的结构构建自动化测试夹具（`tests/test_g04.py`，运行时生成临时合成流程图 PNG，不污染提交包），并执行以下真实本地验证：
 
-1. **端到端与回归单元测试（`pytest -v tests/test_g04.py`）**：**10 / 10 全部通过（1.99s）**：
+1. **端到端与回归单元测试（`pytest -v tests/test_g04.py`）**：**12 / 12 全部通过（3.82s）**：
    - `test_r01_targeted_typo_and_language_lock`：验证中文题面下 `MAPs → MMPs` 定点修正正确锁定 `target_language="en"`，阻止误翻中文，完成全闭环并生成合规 `result.json` 与 `labels_check.json`；
    - `test_r02_glossary_translate_to_zh`：验证 `terms.json` 词表解析、场景分类为 `glossary_translate`、CJK 渲染与像素审计通过；
    - `test_r03_formula_fix_and_no_accidental_translation`：验证 `α-SMA`、`R² ≥ 0.95`、`10 μm` 三处公式修正且不误翻中文；
@@ -43,7 +43,9 @@
    - `test_write_outputs_intercepts_missing_figure`：验证缺失 `figure.png` 时 `write_g04_outputs.py` 准确拦截报错；
    - `test_zero_cv2_dependency_regression`：通过 `monkeypatch.setitem(sys.modules, "cv2", None)` 证实全链路零 `cv2` 依赖；
    - `test_multi_schema_terms_and_formula_deletion_checklists`：验证嵌套/列表/词典多 schema `terms.json` 提取，以及 `CO₂`、`R²`、`10⁻⁶`、`≤`、`μm` 与删除项编号清单完整写入 `edit_plan.json` 和提示词；
-   - `test_labels_check_full_schema_and_truthful_all_verified`：验证 `labels_check.json` 顶层与逐条字段完整，且存在未核验条目时如实将 `all_verified` 置为 `false`。
+   - `test_labels_check_full_schema_and_truthful_all_verified`：验证 `labels_check.json` 顶层与逐条字段完整，且存在未核验条目时如实将 `all_verified` 置为 `false`；
+   - `test_formula_checklist_never_preserves_replaced_old_symbol`：验证 `β-SMA → α-SMA` 与删除 `p < 0.05` 时，保留清单仅含目标符号 `α` 与未改符号 `CO₂`，绝不把旧错误符号 `β` 或已删除阈值放入保留清单；
+   - `test_truthful_all_verified_requires_per_label_readback_and_plan_coverage`：验证仅像素审计无逐条回读时如实标注 `pixel_audit_only` 且 `all_verified=false`，仅当覆盖全部计划 `edit_id` 且每条 `observed_text`/`erased` 与目标一致时才置 `all_verified=true`。
 2. **提交包合规检查（`tools/pack_check.py`）**：确认 `skill/` 下全部为纯 UTF-8 文本文件、无二进制/无 `__pycache__`/无 `.pyc`/无符号链接/无凭证泄漏、数量与体积远低于 Harbor 上限。
 
 **已知限制与诚实说明**：

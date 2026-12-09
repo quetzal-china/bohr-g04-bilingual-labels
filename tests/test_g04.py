@@ -150,10 +150,12 @@ def test_r01_targeted_typo_and_language_lock(tmp_path: Path):
     labels_check = json.loads((out_dir / "labels_check.json").read_text(encoding="utf-8"))
     assert labels_check["case_id"] == "G04-R01"
     assert labels_check["target_language"] == "en"
-    assert labels_check["all_verified"] is True
     assert labels_check["pixel_audit"]["status"] == "PASS"
-    assert labels_check["total_labels"] == labels_check["verified_count"] >= 1
-    assert isinstance(labels_check["labels"], list) and len(labels_check["labels"]) >= 1
+    # Without per-label VLM/OCR read-back override, all_verified MUST truthfully be False
+    assert labels_check["all_verified"] is False
+    assert labels_check["verified_count"] == 0
+    assert labels_check["total_labels"] >= 1
+    assert labels_check["labels"][0]["verification_method"] == "pixel_audit_only"
 
 
 def test_r02_glossary_translate_to_zh(tmp_path: Path):
@@ -470,3 +472,99 @@ def test_labels_check_full_schema_and_truthful_all_verified(tmp_path: Path):
     for item in lc["labels"]:
         for k in ("id", "original_text", "target_text", "action", "language_mode", "verified", "verification_method", "notes"):
             assert k in item, f"Missing per-label key: {k}"
+
+
+def test_formula_checklist_never_preserves_replaced_old_symbol(tmp_path: Path):
+    """β -> α fix must put α in formula_symbols and NEVER put old wrong β or deleted thresholds in it."""
+    case_dir, _ = _write_case_fixture(
+        tmp_path / "G04-SYM",
+        case_id="G04-SYM",
+        title="公式符号修正 β→α",
+        task_md="请修正错误符号：β-SMA -> α-SMA；保留 CO₂ 浓度不变；删除阈值 p < 0.05。",
+        capability_scope={"target_language": "en"},
+        font_rules={"latin_font": "Arial"},
+        labels=[((60, 145, 220, 195), "β-SMA")],
+    )
+    plan = build_edit_plan.build_plan(case_dir)
+    symbols = plan["formula_symbols"]
+    assert "α" in symbols
+    assert "CO₂" in symbols
+    assert "β" not in symbols, f"Old wrong symbol β leaked into preservation checklist: {symbols}"
+    assert not any("0.05" in s for s in symbols), f"Deleted threshold leaked into preservation checklist: {symbols}"
+
+
+def test_truthful_all_verified_requires_per_label_readback_and_plan_coverage(tmp_path: Path):
+    """all_verified is True ONLY when pixel audit passes AND every planned edit_id has matching read-back."""
+    case_dir, out_dir = _write_case_fixture(
+        tmp_path / "G04-TRUTH",
+        case_id="G04-TRUTH",
+        title="Truthful All-Verified Gate",
+        task_md="请将 MAPs -> MMPs，并删除阈值 > 0.8。",
+        capability_scope={"target_language": "en"},
+        font_rules={"latin_font": "Arial"},
+        labels=[((60, 145, 220, 195), "MAPs"), ((320, 145, 500, 195), "> 0.8")],
+    )
+    out_fig = out_dir / "figure.png"
+    patch_label_pil.apply_patches(
+        case_dir / "original.png",
+        out_fig,
+        [
+            {"id": "E01", "action": "replace", "bbox": [55, 140, 235, 200], "text": "MMPs"},
+            {"id": "D02", "action": "delete", "bbox": [315, 140, 505, 200], "text": ""},
+        ],
+    )
+    ver = verify_g04.verify_figures(case_dir / "original.png", out_fig, scenario="long_title_and_delete")
+    assert ver["status"] == "PASS"
+
+    plan = build_edit_plan.build_plan(
+        case_dir,
+        edits_override=[
+            {"id": "E01", "action": "replace", "original_text": "MAPs", "target_text": "MMPs"},
+            {"id": "D02", "action": "delete", "original_text": "> 0.8", "target_text": ""},
+        ],
+    )
+    plan_p = tmp_path / "plan.json"
+    ver_p = tmp_path / "ver.json"
+    labels_p = tmp_path / "labels_verified.json"
+    plan_p.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    ver_p.write_text(json.dumps(ver, ensure_ascii=False), encoding="utf-8")
+
+    # 1) Missing planned edit D02 -> all_verified MUST be False
+    labels_p.write_text(
+        json.dumps([
+            {"id": "E01", "action": "replace", "original_text": "MAPs", "target_text": "MMPs", "observed_text": "MMPs"},
+        ]),
+        encoding="utf-8",
+    )
+    write_g04_outputs.write_outputs(case_dir / "case.json", out_dir, plan_p, ver_p, labels_p)
+    lc1 = json.loads((out_dir / "labels_check.json").read_text(encoding="utf-8"))
+    assert lc1["all_verified"] is False
+    assert "D02" in lc1["missing_plan_ids"]
+
+    # 2) Mismatched observed_text -> verified forced False and all_verified MUST be False
+    labels_p.write_text(
+        json.dumps([
+            {"id": "E01", "action": "replace", "original_text": "MAPs", "target_text": "MMPs", "observed_text": "MAPs"},
+            {"id": "D02", "action": "delete", "original_text": "> 0.8", "target_text": "", "erased": True},
+        ]),
+        encoding="utf-8",
+    )
+    write_g04_outputs.write_outputs(case_dir / "case.json", out_dir, plan_p, ver_p, labels_p)
+    lc2 = json.loads((out_dir / "labels_check.json").read_text(encoding="utf-8"))
+    assert lc2["all_verified"] is False
+    assert lc2["labels"][0]["verified"] is False
+    assert "mismatch" in lc2["labels"][0]["notes"]
+
+    # 3) Full plan coverage with matching observed_text and erased=True -> all_verified MUST be True
+    labels_p.write_text(
+        json.dumps([
+            {"id": "E01", "action": "replace", "original_text": "MAPs", "target_text": "MMPs", "observed_text": "MMPs"},
+            {"id": "D02", "action": "delete", "original_text": "> 0.8", "target_text": "", "erased": True},
+        ]),
+        encoding="utf-8",
+    )
+    write_g04_outputs.write_outputs(case_dir / "case.json", out_dir, plan_p, ver_p, labels_p)
+    lc3 = json.loads((out_dir / "labels_check.json").read_text(encoding="utf-8"))
+    assert lc3["all_verified"] is True
+    assert lc3["verified_count"] == 2
+    assert lc3["missing_plan_ids"] == []

@@ -38,32 +38,79 @@ def _normalize_label_entry(
     raw: dict[str, Any],
     idx: int,
     default_lang: str,
-    default_verified: bool,
-    default_method: str,
+    has_readback_override: bool,
+    pixel_passed: bool,
     default_notes: str,
 ) -> dict[str, Any]:
-    if "verified" in raw:
-        verified = bool(raw["verified"])
-    elif "status" in raw:
-        verified = str(raw["status"]).strip().lower() in ("verified", "pass", "ok", "true")
-    else:
-        verified = default_verified
-
+    action = str(raw.get("action", "replace")).strip().lower()
+    orig_text = str(raw.get("original_text", ""))
+    target_text = str(raw.get("target_text", ""))
     lang_mode = raw.get("language_mode") or raw.get("language_version") or default_lang
-    method = raw.get("verification_method") or default_method
-    notes = raw.get("notes") if raw.get("notes") is not None else default_notes
+    notes_parts: list[str] = []
+    if raw.get("notes"):
+        notes_parts.append(str(raw["notes"]))
+    elif default_notes:
+        notes_parts.append(default_notes)
 
-    return {
+    observed_text = raw.get("observed_text")
+    erased = raw.get("erased")
+
+    if not has_readback_override:
+        # Pixel audit alone cannot verify text glyphs — report truthfully as unverified
+        verified = False
+        method = "pixel_audit_only"
+        status_note = (
+            "pixel audit passed; per-label VLM/OCR read-back not provided"
+            if pixel_passed
+            else "pixel audit failed or not run; per-label VLM/OCR read-back not provided"
+        )
+        if status_note not in notes_parts:
+            notes_parts.append(status_note)
+    else:
+        method = str(raw.get("verification_method") or "vlm_readback")
+        if action == "delete":
+            if erased is not None:
+                verified = bool(erased)
+                if not verified:
+                    notes_parts.append("deletion not confirmed (erased=false)")
+            elif observed_text is not None:
+                verified = (str(observed_text).strip() == "")
+                if not verified:
+                    notes_parts.append(f"residual text observed after delete: {observed_text!r}")
+            else:
+                verified = False
+                notes_parts.append("missing delete read-back evidence (requires erased=true or empty observed_text)")
+        else:
+            if observed_text is not None:
+                obs_clean = str(observed_text).strip()
+                tgt_clean = target_text.strip()
+                matched = (obs_clean == tgt_clean) if tgt_clean else bool(obs_clean)
+                explicit_ok = bool(raw.get("verified", True)) if "verified" in raw else True
+                verified = bool(matched and explicit_ok)
+                if not matched:
+                    notes_parts.append(f"observed_text mismatch: observed={obs_clean!r} vs target={tgt_clean!r}")
+            else:
+                # Without observed_text, require explicit verified=True from a non-pixel-only method
+                verified = bool(raw.get("verified", False)) and method != "pixel_audit_only"
+                if not verified and "verified" not in raw:
+                    notes_parts.append("missing observed_text read-back evidence")
+
+    entry: dict[str, Any] = {
         "id": str(raw.get("id", f"L{idx:02d}")),
-        "original_text": str(raw.get("original_text", "")),
-        "target_text": str(raw.get("target_text", "")),
-        "action": str(raw.get("action", "replace")),
+        "original_text": orig_text,
+        "target_text": target_text,
+        "action": action,
         "language_mode": str(lang_mode),
         "verified": verified,
-        "verification_method": str(method),
+        "verification_method": method,
         "location_hint": str(raw.get("location_hint", "")),
-        "notes": str(notes),
+        "notes": "; ".join(p for p in notes_parts if p),
     }
+    if observed_text is not None:
+        entry["observed_text"] = str(observed_text)
+    if erased is not None:
+        entry["erased"] = bool(erased)
+    return entry
 
 
 def write_outputs(
@@ -101,9 +148,9 @@ def write_outputs(
     target_language = edit_plan.get("target_language", "preserve_original") if isinstance(edit_plan, dict) else "preserve_original"
     pixel_status = verify_report.get("status", "NOT_RUN") if isinstance(verify_report, dict) else "NOT_RUN"
     pixel_passed = (pixel_status == "PASS")
-    default_method = "pixel_audit_and_vlm" if vlm_notes else "pixel_audit"
     default_notes = vlm_notes or ""
 
+    has_readback_override = labels_override is not None
     if isinstance(labels_override, list):
         raw_labels = labels_override
     elif isinstance(labels_override, dict) and isinstance(labels_override.get("labels"), list):
@@ -111,6 +158,7 @@ def write_outputs(
     elif isinstance(labels_override, dict) and isinstance(labels_override.get("items"), list):
         raw_labels = labels_override["items"]
     else:
+        has_readback_override = False
         raw_labels = edit_plan.get("edits", []) if isinstance(edit_plan, dict) else []
 
     labels = [
@@ -118,16 +166,28 @@ def write_outputs(
             raw=item if isinstance(item, dict) else {"original_text": str(item)},
             idx=idx,
             default_lang=target_language,
-            default_verified=pixel_passed,
-            default_method=default_method,
+            has_readback_override=has_readback_override,
+            pixel_passed=pixel_passed,
             default_notes=default_notes,
         )
         for idx, item in enumerate(raw_labels, start=1)
     ]
 
+    # Check coverage of every planned edit_id from edit_plan.json
+    planned_edits = edit_plan.get("edits", []) if isinstance(edit_plan, dict) else []
+    planned_ids = [str(e.get("id")) for e in planned_edits if isinstance(e, dict) and e.get("id")]
+    verified_ids = {lb["id"] for lb in labels if lb["verified"]}
+    missing_plan_ids = [pid for pid in planned_ids if pid not in verified_ids]
+
     total_labels = len(labels)
     verified_count = sum(1 for lb in labels if lb["verified"])
-    all_verified = bool(pixel_passed and (total_labels == 0 or verified_count == total_labels))
+    all_verified = bool(
+        pixel_passed
+        and has_readback_override
+        and total_labels > 0
+        and verified_count == total_labels
+        and len(missing_plan_ids) == 0
+    )
 
     pixel_audit = {
         "status": pixel_status,
@@ -148,6 +208,7 @@ def write_outputs(
         "all_verified": all_verified,
         "total_labels": total_labels,
         "verified_count": verified_count,
+        "missing_plan_ids": missing_plan_ids,
         "pixel_audit": pixel_audit,
         "labels": labels,
     }

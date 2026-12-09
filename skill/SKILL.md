@@ -66,15 +66,23 @@ python3 /skills/weekly-skill/scripts/build_edit_plan.py \
    - Pass the locked prompt from `/app/work/image_edit_prompt.txt`.
    - Match the original canvas aspect ratio / resolution (`inspect_report.json`).
    - Save the output to `/app/output/figure.png`.
-2. **Surgical fallback path (`patch_label_pil.py`)**: If `environment/resources.yaml` provides no image-editing tool, OR if an image-edit pass left a tiny localized typo or stray threshold text on a flat background, apply deterministic background-sampled redraw via `patch_label_pil.py`:
-
-```bash
-python3 /skills/weekly-skill/scripts/patch_label_pil.py \
-  --input /input/original.png \
-  --output /app/output/figure.png \
-  --patches-json /app/work/patches.json
-```
-*(Each patch item: `{"id": "E01", "action": "replace"|"delete", "bbox": [x0, y0, x1, y1], "text": "...", "align": "center"}`.)*
+2. **Surgical fallback path (`patch_label_pil.py`)** — distinguish the two input bases carefully:
+   - **No image-edit tool available** (pure fallback from original):
+     ```bash
+     python3 /skills/weekly-skill/scripts/patch_label_pil.py \
+       --input /input/original.png \
+       --output /app/output/figure.png \
+       --patches-json /app/work/patches.json
+     ```
+   - **Touching up a residual single typo/deletion on an already model-edited `/app/output/figure.png`** (NEVER use `/input/original.png` as `--input`, or you will wipe out all prior successful edits!):
+     ```bash
+     python3 /skills/weekly-skill/scripts/patch_label_pil.py \
+       --input /app/output/figure.png \
+       --output /app/work/figure_patched.png \
+       --patches-json /app/work/patches.json
+     ```
+     Run Step 4 (`verify_g04.py` against `/input/original.png` + VLM/OCR read-back) on `/app/work/figure_patched.png`, and ONLY after full verification passes, promote it via `cp /app/work/figure_patched.png /app/output/figure.png`.
+   *(Each patch item: `{"id": "E01", "action": "replace"|"delete", "bbox": [x0, y0, x1, y1], "text": "...", "align": "center"}`.)*
 
 ### Step 4 — Quantitative Pixel Audit & Mandatory VLM/OCR Per-Label Read-Back
 First run `verify_g04.py` (zero `cv2`) to audit `/app/output/figure.png` against `/input/original.png`:
