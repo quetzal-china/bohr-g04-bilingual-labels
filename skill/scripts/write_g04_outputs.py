@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Write structured /app/output/labels_check.json and contract-validated /app/output/result.json.
+"""Write structured /app/output/labels_check.json and contract-validated /app/output/result.json (v2).
 
-Handles output_contract variants ({"type":"path","required":true,"value":"..."}, plain strings, etc.),
-verifies every required file exists and is non-empty, and enforces allow_nan=False.
+Ensures labels_check.json includes:
+- case_id, target_language, all_verified, total_labels, verified_count, edit_method, pixel_audit
+- labels[]: each with id, original_text, target_text, action, language_mode, verified, verification_method, notes
+Strictly truthful: all_verified is True only if pixel audit passed AND every label is verified.
 """
 from __future__ import annotations
 
@@ -30,6 +32,38 @@ def _resolve_contract_entry(key: str, spec: Any) -> tuple[str, bool, bool]:
     if isinstance(spec, str):
         return spec, True, True
     return str(spec), False, True
+
+
+def _normalize_label_entry(
+    raw: dict[str, Any],
+    idx: int,
+    default_lang: str,
+    default_verified: bool,
+    default_method: str,
+    default_notes: str,
+) -> dict[str, Any]:
+    if "verified" in raw:
+        verified = bool(raw["verified"])
+    elif "status" in raw:
+        verified = str(raw["status"]).strip().lower() in ("verified", "pass", "ok", "true")
+    else:
+        verified = default_verified
+
+    lang_mode = raw.get("language_mode") or raw.get("language_version") or default_lang
+    method = raw.get("verification_method") or default_method
+    notes = raw.get("notes") if raw.get("notes") is not None else default_notes
+
+    return {
+        "id": str(raw.get("id", f"L{idx:02d}")),
+        "original_text": str(raw.get("original_text", "")),
+        "target_text": str(raw.get("target_text", "")),
+        "action": str(raw.get("action", "replace")),
+        "language_mode": str(lang_mode),
+        "verified": verified,
+        "verification_method": str(method),
+        "location_hint": str(raw.get("location_hint", "")),
+        "notes": str(notes),
+    }
 
 
 def write_outputs(
@@ -60,46 +94,62 @@ def write_outputs(
     if not isinstance(contract, dict):
         contract = {}
 
-    # Determine labels_check target filename from contract
     labels_filename = "labels_check.json"
     if "labels_check" in contract:
         labels_filename, _, _ = _resolve_contract_entry("labels_check", contract["labels_check"])
 
-    # Build labels_check items
+    target_language = edit_plan.get("target_language", "preserve_original") if isinstance(edit_plan, dict) else "preserve_original"
+    pixel_status = verify_report.get("status", "NOT_RUN") if isinstance(verify_report, dict) else "NOT_RUN"
+    pixel_passed = (pixel_status == "PASS")
+    default_method = "pixel_audit_and_vlm" if vlm_notes else "pixel_audit"
+    default_notes = vlm_notes or ""
+
     if isinstance(labels_override, list):
-        items = labels_override
+        raw_labels = labels_override
+    elif isinstance(labels_override, dict) and isinstance(labels_override.get("labels"), list):
+        raw_labels = labels_override["labels"]
     elif isinstance(labels_override, dict) and isinstance(labels_override.get("items"), list):
-        items = labels_override["items"]
+        raw_labels = labels_override["items"]
     else:
-        plan_edits = edit_plan.get("edits", []) if isinstance(edit_plan, dict) else []
-        verify_ok = verify_report.get("status") == "PASS"
-        items = []
-        for idx, ed in enumerate(plan_edits, start=1):
-            items.append({
-                "id": ed.get("id", f"L{idx:02d}"),
-                "action": ed.get("action", "replace"),
-                "original_text": ed.get("original_text", ""),
-                "target_text": ed.get("target_text", ""),
-                "language_version": edit_plan.get("target_language", "preserve_original"),
-                "location_hint": ed.get("location_hint", ""),
-                "status": "verified" if verify_ok else "needs_review",
-                "verification_method": "pixel_audit_and_vlm" if vlm_notes else "pixel_audit",
-                "notes": vlm_notes or "",
-            })
+        raw_labels = edit_plan.get("edits", []) if isinstance(edit_plan, dict) else []
+
+    labels = [
+        _normalize_label_entry(
+            raw=item if isinstance(item, dict) else {"original_text": str(item)},
+            idx=idx,
+            default_lang=target_language,
+            default_verified=pixel_passed,
+            default_method=default_method,
+            default_notes=default_notes,
+        )
+        for idx, item in enumerate(raw_labels, start=1)
+    ]
+
+    total_labels = len(labels)
+    verified_count = sum(1 for lb in labels if lb["verified"])
+    all_verified = bool(pixel_passed and (total_labels == 0 or verified_count == total_labels))
+
+    pixel_audit = {
+        "status": pixel_status,
+        "metrics": verify_report.get("metrics", {}) if isinstance(verify_report, dict) else {},
+        "changed_regions_count": len(verify_report.get("changed_regions", [])) if isinstance(verify_report, dict) else 0,
+        "changed_regions": verify_report.get("changed_regions", []) if isinstance(verify_report, dict) else [],
+        "issues": verify_report.get("issues", []) if isinstance(verify_report, dict) else [],
+        "warnings": verify_report.get("warnings", []) if isinstance(verify_report, dict) else [],
+    }
 
     labels_payload = {
         "case_id": case_id,
         "title": case_json.get("title", ""),
-        "scenario": edit_plan.get("scenario", "unknown"),
-        "target_language": edit_plan.get("target_language", "preserve_original"),
-        "language_lock_reason": edit_plan.get("language_lock_reason", ""),
+        "scenario": edit_plan.get("scenario", "unknown") if isinstance(edit_plan, dict) else "unknown",
+        "target_language": target_language,
+        "language_lock_reason": edit_plan.get("language_lock_reason", "") if isinstance(edit_plan, dict) else "",
         "edit_method": edit_method,
-        "pixel_verification_status": verify_report.get("status", "NOT_RUN"),
-        "pixel_metrics": verify_report.get("metrics", {}),
-        "changed_regions": verify_report.get("changed_regions", []),
-        "total_items": len(items),
-        "verified_items": sum(1 for it in items if it.get("status") in ("verified", "pass", "ok")),
-        "items": items,
+        "all_verified": all_verified,
+        "total_labels": total_labels,
+        "verified_count": verified_count,
+        "pixel_audit": pixel_audit,
+        "labels": labels,
     }
 
     labels_path = out_root / labels_filename
@@ -130,7 +180,6 @@ def write_outputs(
     result_text = json.dumps(result_payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     result_path.write_text(result_text, encoding="utf-8")
 
-    # Round-trip parse verification
     reloaded = json.loads(result_path.read_text(encoding="utf-8"))
     if reloaded.get("case_id") != case_id:
         raise RuntimeError("result.json round-trip case_id verification failed")
@@ -138,6 +187,9 @@ def write_outputs(
     return {
         "status": "OK",
         "case_id": case_id,
+        "all_verified": all_verified,
+        "total_labels": total_labels,
+        "verified_count": verified_count,
         "labels_check_path": str(labels_path),
         "result_json_path": str(result_path),
         "result_payload": reloaded,

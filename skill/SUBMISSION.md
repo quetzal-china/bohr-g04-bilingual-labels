@@ -21,10 +21,10 @@
 |---|---|
 | `SKILL.md` | 入口指令：强制第 0 步读取全部输入与 `environment/resources.yaml`，按 5 步闭环（剖析 → 锁定计划 → 生图/局部修补 → 定量审计与可选 VLM/OCR 回读 → 合约落盘）执行 |
 | `scripts/inspect_g04.py` | 剖析原图尺寸、纵横比、背景色、主色调、系统可用 CJK/Latin 字体，解析 `font_rules.json`、`capability_scope.json`、`terms.json` 与 `resources.yaml`（内置无 PyYAML 兜底解析） |
-| `scripts/build_edit_plan.py` | 自动锁定目标语言版本（防中文题面导致误翻英文图）、识别 4 类场景模板（`targeted_typo` / `glossary_translate` / `formula_fix` / `long_title_and_delete`）、输出 `edit_plan.json` 与高精度编辑提示词 |
+| `scripts/build_edit_plan.py` | 自动锁定目标语言版本（防中文题面导致误翻英文图）、深度递归提取多 schema `terms.json` 与 `font_rules.json`/`capability_scope.json`、将每一条术语、公式符号（希腊字母、上下标 `CO₂`/`R²`/`10⁻⁶`、`≤`/`≥`/`±` 与单位）及删除项编成编号清单写入 `edit_plan.json` 与 `image_edit_prompt.txt` |
 | `scripts/patch_label_pil.py` | 纯 `PIL + numpy` 局部外科修补兜底工具：自适应边缘背景采样抹除、自动 CJK/Latin 字体匹配、双行换行与字号拟合、阈值无痕删除 |
 | `scripts/verify_g04.py` | 纯 `PIL + numpy + scipy.ndimage` 定量像素审计（**零 `cv2`**）：检测尺寸/纵横比、低频网格相关性（`grid_corr`）、主色直方图余弦相似度（`color_hist_cosine`）、改动像素占比与连通域聚类框（`changed_regions`）、2px 边缘裁切与空白损坏检测，防止生图模型整图重画跑偏 |
-| `scripts/write_g04_outputs.py` | 写出结构化 `/app/output/labels_check.json`，容错解析 `output_contract`、校验必选产物存在且非空，写出 `allow_nan=False` 的 `/app/output/result.json` |
+| `scripts/write_g04_outputs.py` | 写出包含 `case_id`、`target_language`、`all_verified`、`total_labels`、`verified_count`、`edit_method`、`pixel_audit` 与逐条 `labels[]` 的 `/app/output/labels_check.json`，容错解析 `output_contract` 并校验必选产物存在且非空，写出 `allow_nan=False` 的 `/app/output/result.json` |
 | `references/PROMPT_AND_RULES.md` | 四类场景生图提示词模板、希腊字母/上下标/单位防乱码规范、中英双语字号层级与换行规则 |
 
 **复用方式**：挂载至 `/skills/weekly-skill` 后，对任意新案例只需按 `SKILL.md` 依次执行 5 条命令（并在 Step 3 调用 `environment/resources.yaml` 提供的生图/改图模型，若环境有 VLM/OCR 工具则在 Step 4 叠加文字回读核对）即可复用。
@@ -33,15 +33,17 @@
 
 已基于 4 个公开 `case.json`（`G04-R01` ~ `G04-R04`）的结构构建自动化测试夹具（`tests/test_g04.py`，运行时生成临时合成流程图 PNG，不污染提交包），并执行以下真实本地验证：
 
-1. **端到端与回归单元测试（`pytest -v tests/test_g04.py`）**：**8 / 8 全部通过（1.75s）**：
-   - `test_r01_targeted_typo_and_language_lock`：验证中文题面下 `MAPs → MMPs` 定点修正正确锁定 `target_language="en"`，阻止误翻中文，完成全闭环并生成合规 `result.json`；
+1. **端到端与回归单元测试（`pytest -v tests/test_g04.py`）**：**10 / 10 全部通过（1.99s）**：
+   - `test_r01_targeted_typo_and_language_lock`：验证中文题面下 `MAPs → MMPs` 定点修正正确锁定 `target_language="en"`，阻止误翻中文，完成全闭环并生成合规 `result.json` 与 `labels_check.json`；
    - `test_r02_glossary_translate_to_zh`：验证 `terms.json` 词表解析、场景分类为 `glossary_translate`、CJK 渲染与像素审计通过；
    - `test_r03_formula_fix_and_no_accidental_translation`：验证 `α-SMA`、`R² ≥ 0.95`、`10 μm` 三处公式修正且不误翻中文；
    - `test_r04_long_title_wrap_and_threshold_delete`：验证长标题自动换行与阈值删除（`action="delete"`）及像素审计通过；
    - `test_verify_intercepts_global_redraw_drift`：验证整图重画/配色跑偏时 `verify_g04.py` 准确返回 `FAIL`；
    - `test_verify_intercepts_identical_no_change`：验证未产生可见改动时 `verify_g04.py` 准确返回 `FAIL`；
    - `test_write_outputs_intercepts_missing_figure`：验证缺失 `figure.png` 时 `write_g04_outputs.py` 准确拦截报错；
-   - `test_zero_cv2_dependency_regression`：通过 `monkeypatch.setitem(sys.modules, "cv2", None)` 证实全链路零 `cv2` 依赖。
+   - `test_zero_cv2_dependency_regression`：通过 `monkeypatch.setitem(sys.modules, "cv2", None)` 证实全链路零 `cv2` 依赖；
+   - `test_multi_schema_terms_and_formula_deletion_checklists`：验证嵌套/列表/词典多 schema `terms.json` 提取，以及 `CO₂`、`R²`、`10⁻⁶`、`≤`、`μm` 与删除项编号清单完整写入 `edit_plan.json` 和提示词；
+   - `test_labels_check_full_schema_and_truthful_all_verified`：验证 `labels_check.json` 顶层与逐条字段完整，且存在未核验条目时如实将 `all_verified` 置为 `false`。
 2. **提交包合规检查（`tools/pack_check.py`）**：确认 `skill/` 下全部为纯 UTF-8 文本文件、无二进制/无 `__pycache__`/无 `.pyc`/无符号链接/无凭证泄漏、数量与体积远低于 Harbor 上限。
 
 **已知限制与诚实说明**：

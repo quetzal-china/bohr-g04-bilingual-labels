@@ -25,9 +25,9 @@ Before making any decision or calling any model, read:
 
 ## Non-Negotiable Scientific & Language Rules
 
-- **Lock the target language version**: NEVER translate an English figure into Chinese merely because `/input/task.md` is written in Chinese. Only translate when `capability_scope.json`, `terms.json`, or `task.md` explicitly requests Chinese or bilingual output.
+- **Lock the target language version**: NEVER translate an English figure into Chinese merely because `/input/task.md` is written in Chinese. Only translate when `capability_scope.json`, `terms.json`, or `task.md` explicitly requests Chinese or bilingual output. Conversely, when `terms.json` is given for Chinese conversion, translate **100%** of mapped terms with zero omissions.
 - **Never drop scientific qualifiers**: When a replacement label or title is longer than the original, use balanced 2-line wrapping and slight font-size scaling—NEVER omit qualifiers, units, statistical conditions, or chemical/biological prefixes to make text fit.
-- **Exact symbol & formula fidelity**: Preserve Greek letters (`α, β, γ, μ, Δ`), subscripts/superscripts (`CO₂`, `R²`, `10⁻⁶`), inequalities (`≤, ≥, ±`), and standard units verbatim.
+- **Exact symbol & formula fidelity**: Preserve Greek letters (`α, β, γ, μ, Δ`), subscripts/superscripts (`CO₂`, `R²`, `10⁻⁶`), inequalities (`≤, ≥, ±`), and SI units verbatim.
 - **Preserve non-target graphics**: Arrows, boxes, icons, curves, color palettes, canvas aspect ratio, and untouched labels must remain identical to `/input/original.png`.
 - **Honor `output_contract`**: Always generate actual files under `/app/output/` (`figure.png`, `labels_check.json`, and `result.json` with `case_id` + all contract fields).
 
@@ -44,13 +44,10 @@ python3 /skills/weekly-skill/scripts/inspect_g04.py \
   --out /app/work/inspect_report.json
 ```
 
-Review the JSON output carefully:
-- Confirm `image.width`, `image.height`, `image.orientation`, and `image.estimated_bg_hex`.
-- Check `resources.image_edit_tools` and `resources.vlm_ocr_tools`.
-- Check `terms_summary.count` and `font_rules` / `capability_scope`.
+Review the JSON output: confirm `image.width`, `image.height`, `image.orientation`, `image.estimated_bg_hex`, `resources.image_edit_tools`, `resources.vlm_ocr_tools`, `terms_summary`, `font_rules`, and `capability_scope`.
 
-### Step 2 — Build Locked Edit Plan & Precision Prompt
-Parse every requested edit from `/input/task.md` (and `/input/terms.json` if present) into a clean list (if `task.md` has complex prose edits beyond `terms.json`, save them to `/app/work/edits.json` with fields `id, action, original_text, target_text, location_hint`), then run `build_edit_plan.py`:
+### Step 2 — Build Locked Edit Plan & Numbered Precision Prompt
+Parse every requested edit from `/input/task.md` (and `/input/terms.json` if present). If `task.md` contains prose edits not captured by `terms.json` or arrow patterns, save the complete list to `/app/work/edits.json` (`id, action, original_text, target_text, location_hint`), then run `build_edit_plan.py`:
 
 ```bash
 python3 /skills/weekly-skill/scripts/build_edit_plan.py \
@@ -61,15 +58,15 @@ python3 /skills/weekly-skill/scripts/build_edit_plan.py \
 ```
 *(Pass `--edits-json /app/work/edits.json` when supplying explicit parsed edits, and `--target-language en|zh|bilingual|preserve_original` only if overriding auto-detection.)*
 
-`build_edit_plan.py` automatically locks `target_language`, selects one of 4 scenario templates (`targeted_typo`, `glossary_translate`, `formula_fix`, `long_title_and_delete`), and writes the locked prompt. Consult `references/PROMPT_AND_RULES.md` for scenario-specific wording, formula rules, and bilingual wrapping norms.
+`build_edit_plan.py` locks `target_language`, selects one of 4 scenario templates (`targeted_typo`, `glossary_translate`, `formula_fix`, `long_title_and_delete`), and writes numbered checklists for **every glossary term, formula/symbol/unit, and deletion item** into both `edit_plan.json` and `image_edit_prompt.txt`. Consult `references/PROMPT_AND_RULES.md` for scenario wording and bilingual wrapping norms.
 
 ### Step 3 — Generate `/app/output/figure.png`
 1. **Primary path (platform image-edit model)**: Use the image-editing / image-generation tool declared in `environment/resources.yaml`.
    - Pass `/input/original.png` as the reference input image.
    - Pass the locked prompt from `/app/work/image_edit_prompt.txt`.
    - Match the original canvas aspect ratio / resolution (`inspect_report.json`).
-   - Save the generated image to `/app/output/figure.png`.
-2. **Surgical fallback path (`patch_label_pil.py`)**: If `environment/resources.yaml` provides no image-editing tool, OR if an image-edit pass left a tiny localized typo / stray threshold text on a flat background, apply deterministic local background-sampled redraw via `patch_label_pil.py`:
+   - Save the output to `/app/output/figure.png`.
+2. **Surgical fallback path (`patch_label_pil.py`)**: If `environment/resources.yaml` provides no image-editing tool, OR if an image-edit pass left a tiny localized typo or stray threshold text on a flat background, apply deterministic background-sampled redraw via `patch_label_pil.py`:
 
 ```bash
 python3 /skills/weekly-skill/scripts/patch_label_pil.py \
@@ -79,8 +76,8 @@ python3 /skills/weekly-skill/scripts/patch_label_pil.py \
 ```
 *(Each patch item: `{"id": "E01", "action": "replace"|"delete", "bbox": [x0, y0, x1, y1], "text": "...", "align": "center"}`.)*
 
-### Step 4 — Quantitative Pixel Audit & Optional VLM/OCR Read-Back
-Run `verify_g04.py` (zero `cv2`) to audit `/app/output/figure.png` against `/input/original.png`:
+### Step 4 — Quantitative Pixel Audit & Mandatory VLM/OCR Per-Label Read-Back
+First run `verify_g04.py` (zero `cv2`) to audit `/app/output/figure.png` against `/input/original.png`:
 
 ```bash
 python3 /skills/weekly-skill/scripts/verify_g04.py \
@@ -90,10 +87,14 @@ python3 /skills/weekly-skill/scripts/verify_g04.py \
   --out /app/work/verify_report.json
 ```
 
-Check the text report:
-- `status == "PASS"` (aspect ratio preserved, non-blank, `grid_corr` & `color_hist_cosine` above threshold so the figure was not redrawn, `changed_pixel_ratio` within expected range, `changed_regions` localized to target areas, no 2px edge clipping).
-- **If `resources.vlm_ocr_tools` is non-empty**: Call the environment's VLM or OCR tool on `/app/output/figure.png` to read back every modified label, formula, and language version, confirming zero typos, zero untranslated glossary items, and zero accidental translations.
-- **Iterate up to 2–3 rounds** if `verify_g04.py` fails or VLM/OCR spots a typo, crowding, or redraw drift: tighten the prompt (or apply a surgical `patch_label_pil.py` touch-up) and re-verify.
+Confirm `status == "PASS"` (aspect ratio preserved, non-blank, `grid_corr` & `color_hist_cosine` above threshold so the figure was not redrawn, `changed_pixel_ratio` within range, `changed_regions` localized, no 2px edge clipping).
+
+**Mandatory VLM/OCR Per-Label Read-Back (whenever `resources.vlm_ocr_tools` is non-empty)**:
+Call the declared VLM or OCR tool on `/app/output/figure.png` and verify **every single target label** against `edit_plan.json`:
+1. **Text & symbol accuracy**: zero typos, zero missing Greek letters, subscripts/superscripts (`CO₂`, `R²`, `10⁻⁶`), inequalities (`≤, ≥, ±`), or units.
+2. **Strict language version match**: zero accidental EN→ZH translation on English-locked figures; zero untranslated `terms.json` entries on Chinese/bilingual figures.
+3. **Layout & clean deletion**: long titles wrapped cleanly with zero overlap/clipping against borders or arrows; deleted threshold/annotations completely erased with zero ghost residue.
+4. **Immediate feedback & retry (up to 3 rounds)**: If ANY single check above fails, list the exact failing label(s) and visual defect(s) explicitly in the next image-edit prompt (or apply a surgical `patch_label_pil.py` fix), regenerate `/app/output/figure.png`, and re-run both `verify_g04.py` and VLM/OCR read-back. Record per-label verification results truthfully in `/app/work/labels_verified.json`.
 
 ### Step 5 — Write `labels_check.json` & Contract-Validated `result.json`
 Once `/app/output/figure.png` passes verification, run `write_g04_outputs.py`:
@@ -105,9 +106,9 @@ python3 /skills/weekly-skill/scripts/write_g04_outputs.py \
   --verify-report /app/work/verify_report.json \
   --edit-method image_edit_model
 ```
-*(If you performed VLM/OCR read-back or built a custom per-label verification table, pass `--labels-json /app/work/labels_verified.json` and/or `--vlm-notes "..."`.)*
+*(Pass `--labels-json /app/work/labels_verified.json` and/or `--vlm-notes "..."` with your actual VLM/OCR read-back results.)*
 
-Confirm the script exits `0` and prints `"status": "OK"`, verifying:
+Confirm exit code `0` and `"status": "OK"`, verifying:
 - `/app/output/figure.png` exists and is non-empty.
-- `/app/output/labels_check.json` exists, is valid UTF-8 JSON (`allow_nan=False`), and lists every target label's original text, target text, action, language version, and verification status.
-- `/app/output/result.json` exists, contains `case_id`, and matches every required field in `/input/case.json`'s `output_contract`.
+- `/app/output/labels_check.json` is valid UTF-8 JSON (`allow_nan=False`) containing `case_id`, `target_language`, `all_verified`, `total_labels`, `verified_count`, `edit_method`, `pixel_audit`, and per-label `labels[]` (`id`, `original_text`, `target_text`, `action`, `language_mode`, `verified`, `verification_method`, `notes`).
+- `/app/output/result.json` exists, contains `case_id`, and satisfies every required field in `/input/case.json`'s `output_contract`.

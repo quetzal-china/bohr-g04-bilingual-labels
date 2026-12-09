@@ -148,8 +148,12 @@ def test_r01_targeted_typo_and_language_lock(tmp_path: Path):
     result_json = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
     assert result_json == {"case_id": "G04-R01", "figure": "figure.png", "labels_check": "labels_check.json"}
     labels_check = json.loads((out_dir / "labels_check.json").read_text(encoding="utf-8"))
+    assert labels_check["case_id"] == "G04-R01"
     assert labels_check["target_language"] == "en"
-    assert labels_check["pixel_verification_status"] == "PASS"
+    assert labels_check["all_verified"] is True
+    assert labels_check["pixel_audit"]["status"] == "PASS"
+    assert labels_check["total_labels"] == labels_check["verified_count"] >= 1
+    assert isinstance(labels_check["labels"], list) and len(labels_check["labels"]) >= 1
 
 
 def test_r02_glossary_translate_to_zh(tmp_path: Path):
@@ -344,3 +348,125 @@ def test_zero_cv2_dependency_regression(tmp_path: Path, monkeypatch: pytest.Monk
     ver_p.write_text(json.dumps(ver), encoding="utf-8")
     res = write_g04_outputs.write_outputs(case_dir / "case.json", out_dir, plan_p, ver_p)
     assert res["status"] == "OK"
+
+
+def test_multi_schema_terms_and_formula_deletion_checklists(tmp_path: Path):
+    """build_edit_plan must handle nested/list/dict terms.json and enumerate formulas & deletions."""
+    # Schema 1: nested category dict + list of {english, chinese, panel}
+    nested_terms = {
+        "version": "1.0",
+        "nodes": [
+            {"english": "Encoder", "chinese": "编码器", "panel": "left"},
+            {"english": "Decoder", "chinese": "解码器", "panel": "right"},
+        ],
+        "legend": {
+            "Attention": "注意力机制",
+            "Loss": "损失函数",
+        },
+    }
+    extracted_nested = build_edit_plan.extract_terms_entries(nested_terms)
+    assert len(extracted_nested) == 4
+    assert {e["source"]: e["target"] for e in extracted_nested} == {
+        "Encoder": "编码器",
+        "Decoder": "解码器",
+        "Attention": "注意力机制",
+        "Loss": "损失函数",
+    }
+
+    # Schema 2: glossary container list
+    glossary_terms = {"glossary": [{"source": "CO₂", "target": "CO₂"}, {"from": "Input", "to": "输入"}]}
+    assert len(build_edit_plan.extract_terms_entries(glossary_terms)) == 2
+
+    # End-to-end build_plan with nested terms + formula symbols + deletion
+    case_dir, _ = _write_case_fixture(
+        tmp_path / "G04-MULTI",
+        case_id="G04-MULTI",
+        title="词表转中文与公式阈值处理",
+        task_md="按词表转中文；保留 CO₂、R²、10⁻⁶、≤ 0.05、50 μm；删除阈值 > 0.8。",
+        capability_scope={"target_language": "zh"},
+        font_rules={"cjk_font": "Noto Sans CJK SC"},
+        labels=[((60, 145, 220, 195), "Encoder")],
+        terms=nested_terms,
+    )
+    plan = build_edit_plan.build_plan(case_dir)
+    assert plan["target_language"] == "zh"
+    assert plan["edits_count"] >= 5  # 4 terms + 1 deletion
+    assert any("CO₂" in s for s in plan["formula_symbols"])
+    assert any("R²" in s for s in plan["formula_symbols"])
+    assert any("10⁻⁶" in s for s in plan["formula_symbols"])
+    assert any("0.8" in d for d in plan["deletions"])
+    prompt = plan["image_edit_prompt"]
+    assert "NUMBERED LABEL & GLOSSARY CHECKLIST" in prompt
+    assert "FORMULA / GREEK SYMBOL / UNIT VERBATIM CHECKLIST" in prompt
+    assert "DELETION / CLEAN-ERASURE CHECKLIST" in prompt
+    assert "编码器" in prompt and "注意力机制" in prompt
+
+
+def test_labels_check_full_schema_and_truthful_all_verified(tmp_path: Path):
+    """labels_check.json must emit all required v2 fields and set all_verified truthfully."""
+    case_dir, out_dir = _write_case_fixture(
+        tmp_path / "G04-SCHEMA",
+        case_id="G04-SCHEMA",
+        title="Labels Check Schema Verification",
+        task_md="MAPs -> MMPs",
+        capability_scope={"target_language": "en"},
+        font_rules={"latin_font": "Arial"},
+        labels=[((60, 145, 220, 195), "MAPs")],
+    )
+    out_fig = out_dir / "figure.png"
+    patch_label_pil.apply_patches(
+        case_dir / "original.png",
+        out_fig,
+        [{"id": "E01", "action": "replace", "bbox": [55, 140, 235, 200], "text": "MMPs"}],
+    )
+    ver = verify_g04.verify_figures(case_dir / "original.png", out_fig, scenario="targeted_typo")
+    plan = build_edit_plan.build_plan(case_dir)
+    plan_p = tmp_path / "plan.json"
+    ver_p = tmp_path / "ver.json"
+    labels_p = tmp_path / "labels_verified.json"
+    plan_p.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    ver_p.write_text(json.dumps(ver, ensure_ascii=False), encoding="utf-8")
+
+    # Case A: one label unverified -> all_verified MUST be False
+    labels_p.write_text(
+        json.dumps([
+            {
+                "id": "E01",
+                "original_text": "MAPs",
+                "target_text": "MMPs",
+                "action": "replace",
+                "language_mode": "en",
+                "verified": True,
+                "verification_method": "vlm_readback",
+                "notes": "readback matched MMPs",
+            },
+            {
+                "id": "E02",
+                "original_text": "R2",
+                "target_text": "R²",
+                "action": "replace",
+                "language_mode": "en",
+                "verified": False,
+                "verification_method": "vlm_readback",
+                "notes": "superscript still plain 2",
+            },
+        ], ensure_ascii=False),
+        encoding="utf-8",
+    )
+    write_g04_outputs.write_outputs(
+        case_json_path=case_dir / "case.json",
+        output_dir=out_dir,
+        edit_plan_path=plan_p,
+        verify_report_path=ver_p,
+        labels_override_path=labels_p,
+        edit_method="image_edit_model",
+    )
+    lc = json.loads((out_dir / "labels_check.json").read_text(encoding="utf-8"))
+    for key in ("case_id", "target_language", "all_verified", "total_labels", "verified_count", "edit_method", "pixel_audit", "labels"):
+        assert key in lc, f"Missing top-level key: {key}"
+    assert lc["all_verified"] is False
+    assert lc["total_labels"] == 2
+    assert lc["verified_count"] == 1
+    for item in lc["labels"]:
+        for k in ("id", "original_text", "target_text", "action", "language_mode", "verified", "verification_method", "notes"):
+            assert k in item, f"Missing per-label key: {k}"

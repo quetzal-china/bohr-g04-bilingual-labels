@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Build a locked G04 edit plan and high-precision image-edit prompt.
+"""Build a locked G04 edit plan and high-precision image-edit prompt (v2).
 
-Locks target language version (preventing accidental EN->ZH translation from Chinese prompts),
-protects scientific qualifiers, classifies into 4 scenario templates, and emits edit_plan.json.
+Features:
+- Strict target language lock (prevents accidental EN->ZH translation from Chinese prompts)
+- Deep multi-schema terms.json extraction (list, flat dict, nested categories, glossary/mappings/pairs)
+- Explicit numbered checklists for glossary terms, formulas/symbols/units, and deletion items
+- Deep extraction of font_rules.json and capability_scope.json constraints
+- 4 scenario prompt templates: targeted_typo, glossary_translate, formula_fix, long_title_and_delete
 """
 from __future__ import annotations
 
@@ -12,6 +16,21 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
+
+
+SRC_KEYS = ("source", "en", "english", "from", "original", "original_text", "src", "term", "key")
+TGT_KEYS = ("target", "zh", "chinese", "cn", "to", "replacement", "target_text", "dst", "translation", "value")
+LOC_KEYS = ("location", "location_hint", "panel", "region", "node", "position", "context")
+NOTE_KEYS = ("notes", "note", "comment", "rule")
+
+FORMULA_SYMBOL_RE = re.compile(
+    r"(?:"
+    r"[α-ωΑ-ΩμΔ±≤≥×÷≈≠∞°℃]"
+    r"|[A-Za-z0-9]+(?:[₀-₉⁰-⁹¹²³⁺⁻]+)"
+    r"|\b(?:10\^[-+]?\d+|R\^2|p\s*[<≤>≥]\s*0\.\d+)"
+    r"|\b\d+(?:\.\d+)?\s*(?:μm|um|nm|mm|cm|mL|μL|uL|mg/mL|μg/mL|mM|μM|nM|kDa|°C|℃|%)"
+    r")"
+)
 
 
 def _load_json(path: Path) -> Any:
@@ -30,6 +49,14 @@ def _flatten_strings(obj: Any) -> str:
     if isinstance(obj, list):
         return " ".join(_flatten_strings(v) for v in obj)
     return str(obj)
+
+
+def _first_present(d: dict[str, Any], keys: tuple[str, ...]) -> str:
+    for k in keys:
+        v = d.get(k)
+        if v is not None and str(v).strip():
+            return str(v).strip()
+    return ""
 
 
 def detect_target_language(
@@ -52,10 +79,11 @@ def detect_target_language(
         if ov in ("preserve_original", "preserve"):
             return "preserve_original", "explicit_cli_override"
 
-    # 1. Check structured fields in capability_scope and font_rules
     for source_name, cfg in (("capability_scope", capability_scope), ("font_rules", font_rules)):
         if not isinstance(cfg, dict):
             continue
+        if cfg.get("keep_english") is True or cfg.get("english_only") is True:
+            return "en", f"{source_name}.keep_english=true"
         for key in ("target_language", "output_language", "language_version", "language", "lang"):
             val = cfg.get(key)
             if isinstance(val, str) and val.strip():
@@ -70,7 +98,6 @@ def detect_target_language(
     title = (case_json or {}).get("title", "") if isinstance(case_json, dict) else ""
     combined = f"{title}\n{task_text}\n{_flatten_strings(capability_scope)}"
 
-    # 2. Explicit keep-English / do-not-translate signals take precedence over Chinese prose!
     keep_en_patterns = (
         r"保持英文",
         r"英文版",
@@ -83,11 +110,9 @@ def detect_target_language(
     if any(re.search(p, combined, re.IGNORECASE) for p in keep_en_patterns):
         return "en", "explicit_keep_english_directive"
 
-    # 3. Explicit bilingual request
     if re.search(r"(中英双语|双语版|bilingual\s+version|bilingual\s+label)", combined, re.IGNORECASE):
         return "bilingual", "explicit_bilingual_directive"
 
-    # 4. Explicit translate-to-Chinese request or EN->ZH glossary file present
     zh_request_patterns = (
         r"转[为成]?中文",
         r"改为中文",
@@ -103,8 +128,161 @@ def detect_target_language(
     if terms_raw is not None:
         return "zh", "terms_json_present_default_zh"
 
-    # 5. Anti-hallucination default: NEVER translate just because task.md is in Chinese
     return "preserve_original", "no_translation_requested_lock_original_language"
+
+
+def extract_terms_entries(terms_raw: Any, section_hint: str = "") -> list[dict[str, str]]:
+    """Recursively extract term mappings from any common terms.json schema."""
+    if terms_raw is None:
+        return []
+    out: list[dict[str, str]] = []
+
+    if isinstance(terms_raw, list):
+        for item in terms_raw:
+            if isinstance(item, dict):
+                src = _first_present(item, SRC_KEYS)
+                tgt = _first_present(item, TGT_KEYS)
+                loc = _first_present(item, LOC_KEYS) or section_hint
+                note = _first_present(item, NOTE_KEYS)
+                if src or tgt:
+                    out.append({"source": src, "target": tgt, "location_hint": loc, "notes": note})
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                out.append({
+                    "source": str(item[0]).strip(),
+                    "target": str(item[1]).strip(),
+                    "location_hint": section_hint,
+                    "notes": "",
+                })
+        return out
+
+    if isinstance(terms_raw, dict):
+        # First check known container keys
+        container_keys = ("terms", "glossary", "items", "mappings", "entries", "translations", "pairs", "labels")
+        matched_container = False
+        for key in container_keys:
+            if key in terms_raw and isinstance(terms_raw[key], (list, dict)):
+                matched_container = True
+                out.extend(extract_terms_entries(terms_raw[key], section_hint=section_hint))
+        if matched_container:
+            return out
+
+        # Handle flat {en: zh} or nested section dicts like {"header": {...}, "nodes": [...]}
+        meta_keys = {"version", "schema", "description", "language", "target_language", "source_language", "case_id", "notes"}
+        for k, v in terms_raw.items():
+            if k.lower() in meta_keys:
+                continue
+            if isinstance(v, (str, int, float)):
+                out.append({"source": str(k).strip(), "target": str(v).strip(), "location_hint": section_hint, "notes": ""})
+            elif isinstance(v, (list, dict)):
+                sub_hint = f"{section_hint}/{k}" if section_hint else str(k)
+                out.extend(extract_terms_entries(v, section_hint=sub_hint))
+    return out
+
+
+def _extract_formula_symbols(task_text: str, edits: list[dict[str, Any]]) -> list[str]:
+    corpus = task_text + "\n" + "\n".join(
+        f"{e.get('original_text', '')} {e.get('target_text', '')}" for e in edits
+    )
+    found: list[str] = []
+    seen: set[str] = set()
+    for m in FORMULA_SYMBOL_RE.finditer(corpus):
+        tok = m.group(0).strip()
+        if tok and tok not in seen:
+            seen.add(tok)
+            found.append(tok)
+    return found
+
+
+def _extract_deletions(task_text: str) -> list[str]:
+    deletions: list[str] = []
+    seen: set[str] = set()
+    patterns = (
+        re.compile(r"(?:删除|去掉|移除|去除)[^。\n;；,，]*?[「“\"'`]?([A-Za-z0-9_\s<>≤≥=±\.%\u4e00-\u9fff/\-]{2,40})[」”\"'`]?(?=[。\n;；,，]|$)"),
+        re.compile(r"(?:delete|remove)\s+(?:the\s+)?(?:threshold\s+|label\s+|annotation\s+)?[\"'`]?([^\"'`\n.,;]{2,40})[\"'`]?", re.IGNORECASE),
+    )
+    # Also catch explicit threshold patterns near delete verbs
+    thresh_re = re.compile(r"(?:删除|去掉|移除|去除|delete|remove)[^\n。;；]{0,30}?([<>≤≥]\s*\d+(?:\.\d+)?%?|[pP]\s*[<≤>≥]\s*0\.\d+|阈值[^\n。;；,，]{0,20})", re.IGNORECASE)
+    for m in thresh_re.finditer(task_text):
+        cand = m.group(1).strip(" ：:，,。")
+        if cand and cand not in seen:
+            seen.add(cand)
+            deletions.append(cand)
+    if not deletions:
+        for pat in patterns:
+            for m in pat.finditer(task_text):
+                cand = m.group(1).strip(" ：:，,。")
+                if cand and cand not in seen and len(cand) >= 2:
+                    seen.add(cand)
+                    deletions.append(cand)
+    return deletions[:10]
+
+
+def _auto_extract_edits(
+    terms_entries: list[dict[str, str]],
+    task_text: str,
+    target_language: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    edits: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    for idx, entry in enumerate(terms_entries, start=1):
+        src, tgt = entry["source"], entry["target"]
+        act = "translate" if target_language in ("zh", "bilingual") else "replace"
+        key = (act, src, tgt)
+        if key in seen:
+            continue
+        seen.add(key)
+        edits.append({
+            "id": f"T{idx:02d}",
+            "action": act,
+            "original_text": src,
+            "target_text": tgt,
+            "location_hint": entry.get("location_hint") or "as shown in original figure",
+            "notes": entry.get("notes", ""),
+            "source": "terms.json",
+        })
+
+    # Extract explicit arrow/replacement edits from task.md
+    pattern = re.compile(
+        r"[`\"'「“]?([A-Za-z0-9_\-\u4e00-\u9fffα-ωΑ-ΩμΔ±≤≥²³^/\.]+(?:\s+[A-Za-z0-9_\-α-ωΑ-Ωμ±≤≥²³\.]+){0,2})[`\"'」”]?"
+        r"\s*(?:->|→|=>|改为|替换为)\s*"
+        r"[`\"'「“]?([A-Za-z0-9_\-\u4e00-\u9fffα-ωΑ-ΩμΔ±≤≥²³^/\.]+(?:\s+[A-Za-z0-9_\-α-ωΑ-Ωμ±≤≥²³\.]+){0,3})[`\"'」”]?"
+    )
+    for match in pattern.finditer(task_text):
+        src, tgt = match.group(1).strip(), match.group(2).strip()
+        if not src or not tgt or src == tgt:
+            continue
+        key = ("replace", src, tgt)
+        if key in seen:
+            continue
+        seen.add(key)
+        edits.append({
+            "id": f"E{len(edits) + 1:02d}",
+            "action": "replace",
+            "original_text": src,
+            "target_text": tgt,
+            "location_hint": "check task.md for exact panel/node",
+            "notes": "",
+            "source": "task.md",
+        })
+
+    deletions = _extract_deletions(task_text)
+    for d_text in deletions:
+        key = ("delete", d_text, "")
+        if key in seen:
+            continue
+        seen.add(key)
+        edits.append({
+            "id": f"D{len(edits) + 1:02d}",
+            "action": "delete",
+            "original_text": d_text,
+            "target_text": "",
+            "location_hint": "check task.md for exact panel/node",
+            "notes": "erase completely and restore local background with zero residue",
+            "source": "task.md",
+        })
+
+    return edits, deletions
 
 
 def classify_scenario(
@@ -123,78 +301,18 @@ def classify_scenario(
     if has_delete and re.search(r"(长标题|标题|换行|阈值|技术路线|delete|remove)", combined, re.IGNORECASE):
         return "long_title_and_delete"
     has_formula = bool(
-        re.search(r"([α-ωΑ-Ωμ±≤≥×÷^_]|公式|formula|下标|上标|subscript|superscript)", combined, re.IGNORECASE)
+        re.search(r"([α-ωΑ-Ωμ±≤≥×÷^_²³]|公式|formula|下标|上标|subscript|superscript)", combined, re.IGNORECASE)
     )
     if has_formula:
         return "formula_fix"
     return "targeted_typo"
 
 
-def _extract_terms_entries(terms_raw: Any) -> list[dict[str, str]]:
-    if terms_raw is None:
-        return []
-    out: list[dict[str, str]] = []
-    if isinstance(terms_raw, list):
-        for item in terms_raw:
-            if isinstance(item, dict):
-                src = item.get("source") or item.get("en") or item.get("from") or item.get("original") or ""
-                tgt = item.get("target") or item.get("zh") or item.get("to") or item.get("replacement") or ""
-                if src or tgt:
-                    out.append({"source": str(src), "target": str(tgt)})
-    elif isinstance(terms_raw, dict):
-        for key in ("terms", "glossary", "items"):
-            if isinstance(terms_raw.get(key), list):
-                return _extract_terms_entries(terms_raw[key])
-        if isinstance(terms_raw.get("mappings"), dict):
-            for k, v in terms_raw["mappings"].items():
-                out.append({"source": str(k), "target": str(v)})
-        else:
-            for k, v in terms_raw.items():
-                if isinstance(v, (str, int, float)):
-                    out.append({"source": str(k), "target": str(v)})
-    return out
-
-
-def _auto_extract_edits(
-    terms_entries: list[dict[str, str]],
-    task_text: str,
-    target_language: str,
-) -> list[dict[str, Any]]:
-    edits: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for idx, entry in enumerate(terms_entries, start=1):
-        src, tgt = entry["source"], entry["target"]
-        key = (src, tgt)
-        if key in seen:
-            continue
-        seen.add(key)
-        edits.append({
-            "id": f"T{idx:02d}",
-            "action": "translate" if target_language in ("zh", "bilingual") else "replace",
-            "original_text": src,
-            "target_text": tgt,
-            "location_hint": "as shown in original figure",
-            "source": "terms.json",
-        })
-
-    # Extract explicit arrow replacements from task.md (e.g., MAPs -> MMPs or MAPs→MMPs)
-    pattern = re.compile(r"[`\"'「“]?([A-Za-z0-9_\-\u4e00-\u9fffα-ωΑ-Ωμ±≤≥^/]+)[`\"'」”]?\s*(?:->|→|=>|改为|替换为)\s*[`\"'「“]?([A-Za-z0-9_\-\u4e00-\u9fffα-ωΑ-Ωμ±≤≥^/]+)[`\"'」”]?")
-    for match in pattern.finditer(task_text):
-        src, tgt = match.group(1).strip(), match.group(2).strip()
-        if not src or not tgt or src == tgt:
-            continue
-        if (src, tgt) in seen:
-            continue
-        seen.add((src, tgt))
-        edits.append({
-            "id": f"E{len(edits) + 1:02d}",
-            "action": "replace",
-            "original_text": src,
-            "target_text": tgt,
-            "location_hint": "check task.md for exact panel/node",
-            "source": "task.md",
-        })
-    return edits
+def _summarize_rules(font_rules: Any, capability_scope: Any) -> dict[str, Any]:
+    return {
+        "font_rules": font_rules if font_rules is not None else {},
+        "capability_scope": capability_scope if capability_scope is not None else {},
+    }
 
 
 def _build_prompt(
@@ -202,7 +320,10 @@ def _build_prompt(
     target_language: str,
     image_info: dict[str, Any],
     edits: list[dict[str, Any]],
+    formula_symbols: list[str],
+    deletions: list[str],
     font_rules: Any,
+    capability_scope: Any,
     task_text: str,
 ) -> tuple[str, list[str]]:
     w = image_info.get("width", "original")
@@ -211,8 +332,8 @@ def _build_prompt(
     lang_instruction = {
         "en": "LOCKED LANGUAGE = ENGLISH ONLY. Keep every existing English label in English. DO NOT translate any text into Chinese even though instructions may be in Chinese.",
         "preserve_original": "LOCKED LANGUAGE = PRESERVE ORIGINAL FIGURE LANGUAGE. Keep all non-target labels in their exact original language. DO NOT translate English labels into Chinese.",
-        "zh": "LOCKED LANGUAGE = SIMPLIFIED CHINESE (per confirmed glossary). Replace every English label listed in the glossary with its exact Chinese translation; keep standard symbols/acronyms/numbers/units unchanged unless specified.",
-        "bilingual": "LOCKED LANGUAGE = CHINESE-ENGLISH BILINGUAL. Display both languages cleanly with consistent hierarchy (e.g., Chinese primary + English secondary or vice versa as specified) without overlapping shapes.",
+        "zh": "LOCKED LANGUAGE = SIMPLIFIED CHINESE (per confirmed glossary). Replace EVERY English label listed in the checklist below with its exact Chinese translation—zero untranslated items allowed; keep standard symbols/acronyms/numbers/units unchanged unless specified.",
+        "bilingual": "LOCKED LANGUAGE = CHINESE-ENGLISH BILINGUAL. Display both languages cleanly with consistent hierarchy without overlapping shapes or borders.",
     }[target_language]
 
     scenario_guidance = {
@@ -223,41 +344,55 @@ def _build_prompt(
         ),
         "glossary_translate": (
             "SCENARIO: Glossary-locked Chinese/Bilingual figure conversion. "
-            "Translate ONLY according to the confirmed glossary below—never invent alternative translations or drop scientific qualifiers. "
+            "Translate ONLY according to the numbered glossary checklist below—never invent alternative translations, never skip any entry, and never drop scientific qualifiers. "
             "Keep all boxes, arrows, node coordinates, colors, icons, and flowchart topology identical. "
-            "Use clean balanced 2-line wrapping and slight font scaling if a Chinese/bilingual label is wider than its box, never overflowing borders."
+            "Use clean balanced 2-line wrapping and slight font scaling if a label is wider than its box, never overflowing borders."
         ),
         "formula_fix": (
             "SCENARIO: Multi-spot text & scientific formula/symbol correction. "
-            "Render Greek letters, subscripts, superscripts, inequalities, and units crisply with exact mathematical notation. "
+            "Render every Greek letter, subscript, superscript, inequality, and SI unit in the checklist below crisply with exact mathematical notation. "
             "Do not alter surrounding flowchart geometry, arrows, color coding, or untouched labels."
         ),
         "long_title_and_delete": (
             "SCENARIO: Long title wrapping & threshold/annotation deletion. "
-            "Wrap long titles naturally across 2 lines with generous padding inside the header/box—NEVER drop scientific qualifiers to make text shorter. "
-            "For deleted items (e.g., threshold labels), cleanly inpaint with the exact surrounding background fill/gradient so no ghost characters or stray lines remain."
+            "Wrap long titles naturally across 2 balanced lines with generous padding inside the header/box—NEVER drop scientific qualifiers to shorten text. "
+            "For every deletion item below, cleanly inpaint with the exact surrounding background fill/gradient so zero ghost strokes or stray lines remain."
         ),
     }[scenario]
 
     edit_lines = []
-    for e in edits:
-        act = e.get("action", "replace").upper()
+    for i, e in enumerate(edits, start=1):
+        act = str(e.get("action", "replace")).upper()
         orig = e.get("original_text", "")
         tgt = e.get("target_text", "")
         loc = e.get("location_hint", "")
+        eid = e.get("id", f"E{i:02d}")
         if act == "DELETE":
-            edit_lines.append(f"- [{e.get('id', 'E')}] DELETE: \"{orig}\" (location: {loc}) -> cleanly erase and restore background.")
+            edit_lines.append(f"{i}. [{eid}] DELETE \"{orig}\" (location: {loc}) -> erase completely and restore local background.")
         else:
-            edit_lines.append(f"- [{e.get('id', 'E')}] {act}: \"{orig}\" -> \"{tgt}\" (location: {loc})")
+            edit_lines.append(f"{i}. [{eid}] {act} \"{orig}\" -> \"{tgt}\" (location: {loc})")
 
     if not edit_lines:
-        edit_lines.append("- Follow the exact label edits stated in task.md (see TASK SUMMARY below).")
+        edit_lines.append("1. Follow the exact label edits stated in TASK CONTEXT below with zero omissions.")
+
+    symbol_lines = (
+        [f"{i}. Keep/render exact symbol/formula/unit verbatim: `{sym}`" for i, sym in enumerate(formula_symbols, start=1)]
+        if formula_symbols
+        else ["(No special mathematical symbols detected; keep all existing numbers/units verbatim.)"]
+    )
+    deletion_lines = (
+        [f"{i}. Confirm complete erasure (zero residue): \"{d}\"" for i, d in enumerate(deletions, start=1)]
+        if deletions
+        else ["(No deletions requested.)"]
+    )
 
     font_str = json.dumps(font_rules, ensure_ascii=False) if font_rules else "Match original sans-serif scientific figure typography."
+    scope_str = json.dumps(capability_scope, ensure_ascii=False) if capability_scope else "Preserve original diagram structure and scientific accuracy."
 
     negative_constraints = [
         "DO NOT redraw, restyle, recolor, or rearrange the overall figure layout or arrows.",
         "DO NOT translate labels into another language unless explicitly required by the locked language rule.",
+        "DO NOT skip any item in the numbered checklist.",
         "DO NOT drop, abbreviate, or paraphrase scientific qualifiers, units, or numerical values.",
         "DO NOT allow text to overlap arrows, borders, icons, or adjacent labels.",
         "DO NOT crop edges or change the canvas aspect ratio.",
@@ -269,14 +404,21 @@ def _build_prompt(
         f"1. {lang_instruction}",
         f"2. {scenario_guidance}",
         f"3. TYPOGRAPHY & FONT RULES: {font_str}",
-        "4. EXACT LABEL EDITS TO APPLY:",
+        f"4. CAPABILITY SCOPE: {scope_str}",
+        "5. NUMBERED LABEL & GLOSSARY CHECKLIST (100% MUST BE APPLIED):",
         *edit_lines,
         "",
-        "5. STRICT PRESERVATION & NEGATIVE CONSTRAINTS:",
+        "6. FORMULA / GREEK SYMBOL / UNIT VERBATIM CHECKLIST:",
+        *symbol_lines,
+        "",
+        "7. DELETION / CLEAN-ERASURE CHECKLIST:",
+        *deletion_lines,
+        "",
+        "8. STRICT PRESERVATION & NEGATIVE CONSTRAINTS:",
         *[f"- {c}" for c in negative_constraints],
         "",
-        "6. TASK CONTEXT (for exact spatial disambiguation):",
-        task_text.strip()[:1200],
+        "9. TASK CONTEXT (for exact spatial disambiguation):",
+        task_text.strip()[:1400],
     ])
     return prompt, negative_constraints
 
@@ -294,7 +436,7 @@ def build_plan(
     task_md = input_dir / "task.md"
     task_text = task_md.read_text(encoding="utf-8", errors="replace") if task_md.exists() else ""
 
-    terms_entries = _extract_terms_entries(terms_raw)
+    terms_entries = extract_terms_entries(terms_raw)
     target_language, lang_reason = detect_target_language(
         case_json=case_json,
         capability_scope=capability_scope,
@@ -304,7 +446,13 @@ def build_plan(
         override=language_override,
     )
 
-    edits = edits_override if edits_override is not None else _auto_extract_edits(terms_entries, task_text, target_language)
+    if edits_override is not None:
+        edits = edits_override
+        deletions = [str(e.get("original_text", "")) for e in edits if str(e.get("action", "")).lower() == "delete"]
+    else:
+        edits, deletions = _auto_extract_edits(terms_entries, task_text, target_language)
+
+    formula_symbols = _extract_formula_symbols(task_text, edits)
     title = case_json.get("title", "") if isinstance(case_json, dict) else ""
     scenario = classify_scenario(title, task_text, terms_entries, edits, target_language)
 
@@ -314,7 +462,10 @@ def build_plan(
         target_language=target_language,
         image_info=image_info,
         edits=edits,
+        formula_symbols=formula_symbols,
+        deletions=deletions,
         font_rules=font_rules,
+        capability_scope=capability_scope,
         task_text=task_text,
     )
 
@@ -327,6 +478,9 @@ def build_plan(
         "no_qualifier_drop": True,
         "edits_count": len(edits),
         "edits": edits,
+        "formula_symbols": formula_symbols,
+        "deletions": deletions,
+        "rules_extracted": _summarize_rules(font_rules, capability_scope),
         "font_rules": font_rules,
         "capability_scope": capability_scope,
         "negative_constraints": negative_constraints,
@@ -372,6 +526,8 @@ def main() -> int:
         "target_language": plan["target_language"],
         "language_lock_reason": plan["language_lock_reason"],
         "edits_count": plan["edits_count"],
+        "formula_symbols_count": len(plan["formula_symbols"]),
+        "deletions_count": len(plan["deletions"]),
         "edit_plan_path": str(out_path),
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False))
