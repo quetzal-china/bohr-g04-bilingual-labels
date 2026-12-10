@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="1200" height="480" viewBox="0 0 1200 480" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+<title id="t">G04 · One label correction, two aligned languages</title>
+<desc id="d">Illustrative phase diagram. Both panels use the same grains, focus point, leader and label frame. Before editing, β-phase overruns the frame and collides with the Chinese line. The after panel masks the old label in the sampled background color and shows α-相 above α-phase in separate bounds. The score is the reported challenge score.</desc>
+<defs>
+  <clipPath id="disc"><circle cx="86" cy="79" r="60"/></clipPath>
+  <pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M0 8L8 0" fill="none" stroke="#526D80" opacity=".32"/></pattern>
+  <g id="specimen">
+    <rect width="508" height="163" rx="7" fill="#FBFAFD" stroke="#DAD8E3"/>
+    <g clip-path="url(#disc)" stroke="#4C6074" stroke-width="1.5" stroke-linejoin="round">
+      <circle cx="86" cy="79" r="60" fill="#D4DFE4"/>
+      <path d="M18 24L66 15L82 47L62 66L29 59Z" fill="#A5BCC9"/>
+      <path d="M66 15L120 11L132 50L105 63L82 47Z" fill="#C8BBDD"/>
+      <path d="M18 60L62 66L68 99L42 117L14 94Z" fill="#C4D5DB"/>
+      <path d="M62 66L82 47L105 63L109 90L85 105L68 99Z" fill="#9A83B9"/>
+      <path d="M105 63L132 50L158 63L151 98L128 110L109 90Z" fill="#DBD4E7"/>
+      <path d="M42 117L68 99L85 105L82 147L46 145Z" fill="#A5B8C6"/>
+      <path d="M85 105L109 90L128 110L117 144L82 147Z" fill="#C4B7D5"/>
+      <circle cx="86" cy="79" r="60" fill="url(#hatch)" stroke="none"/>
+    </g>
+    <circle cx="86" cy="79" r="61" fill="none" stroke="#46596C" stroke-width="2"/>
+    <path d="M90 78L154 46H202" fill="none" stroke="#544A67" stroke-width="2"/>
+    <circle cx="90" cy="78" r="4.5" fill="#FCFAFF" stroke="#544A67" stroke-width="2"/>
+    <rect x="202" y="29" width="138" height="99" rx="6" fill="#F0EEF5" stroke="#AAA5BB" stroke-width="1.5"/>
+  </g>
+</defs>
+<rect x="1" y="1" width="1198" height="478" rx="16" fill="#FAFBFC" stroke="#E1DFE7" stroke-width="1.5"/>
+<g fill="#695780" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace" font-size="14">
+  <text x="38" y="44">G04 / FIGURE PROOF</text><text x="1162" y="44" text-anchor="end">ILLUSTRATIVE PHASE DIAGRAM</text>
+</g>
+<text x="36" y="83" fill="#26293D" font-weight="700" font-size="35">One label, two aligned languages</text>
+<rect x="36" y="103" width="550" height="254" rx="12" fill="#F8F6F5" stroke="#E1DAD8"/>
+<rect x="614" y="103" width="550" height="254" rx="12" fill="#F5F3FA" stroke="#DAD5E7"/>
+<g font-size="19" font-weight="650" fill="#333748"><text x="57" y="136">Before · original figure</text><text x="635" y="136">After · deterministic edit</text></g>
+<g transform="translate(57 151)">
+  <use xlink:href="#specimen"/>
+  <text x="224" y="83" fill="#403D51" font-size="16">α-相</text>
+  <text x="233" y="91" fill="#383446" font-size="34" font-weight="650">β-phase</text>
+  <path d="M226 96h130m-16-5v13m16-13v13" stroke="#AF574A" fill="none" stroke-width="1.5"/>
+  <path d="M352 106l17 18h23" stroke="#AF574A" fill="none"/>
+  <text x="397" y="129" fill="#914E47" font-size="14">overflow</text>
+</g>
+<g transform="translate(635 151)">
+  <use xlink:href="#specimen"/>
+  <rect x="212" y="38" width="120" height="82" fill="#F0EEF5"/>
+  <g fill="none" stroke="#7E71A0" stroke-dasharray="3 3"><rect x="218" y="42" width="106" height="35" rx="2"/><rect x="218" y="84" width="106" height="29" rx="2"/></g>
+  <text x="271" y="68" text-anchor="middle" font-size="23" font-weight="600" fill="#3F3556">α-相</text>
+  <text x="271" y="104" text-anchor="middle" font-size="16" fill="#464453">α-phase</text>
+  <path d="M326 78h36l13 17h18" stroke="#817995" fill="none"/>
+  <text x="397" y="100" fill="#655B77" font-size="14">clear gap</text>
+</g>
+<g font-size="15" fill="#575565">
+  <text x="57" y="339">Wrong phase symbol · overlapping labels</text>
+  <text x="635" y="339">Background-matched mask · no residual glyph</text>
+</g>
+<rect x="36" y="374" width="1128" height="74" rx="12" fill="#27293E"/>
+<circle cx="67" cy="411" r="12" fill="none" stroke="#CEC0E6"/><path d="M60 411l5 5 9-10" fill="none" stroke="#CEC0E6" stroke-width="2"/>
+<text x="94" y="418" fill="#F4F0F9" font-size="20" font-weight="600">Grain boundaries and leader preserved</text>
+<rect x="751" y="392" width="219" height="38" rx="19" fill="#403B59" stroke="#6D6089"/>
+<rect x="986" y="392" width="154" height="38" rx="19" fill="#344447" stroke="#557775"/>
+<g font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace" font-size="16" text-anchor="middle">
+  <text x="860" y="417" fill="#F0E1FF">100.00 / 100</text><text x="1063" y="417" fill="#BAEFE2">0 cv2</text>
+</g>
+</svg>

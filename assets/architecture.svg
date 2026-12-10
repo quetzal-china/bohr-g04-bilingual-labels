@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="1200" height="500" viewBox="0 0 1200 500" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+<title id="t">G04 · From raster figure to verified labels</title>
+<desc id="d">The chips inspect_case.py, edit_figure.py and verify_figure.py are stage aliases from the design brief. The text beneath each chip names the package scripts. A failed check returns to the local edit for up to three rounds. A pixel audit alone cannot verify every label.</desc>
+<defs>
+  <filter id="lift" x="-8%" y="-10%" width="116%" height="125%"><feGaussianBlur in="SourceAlpha" stdDeviation="3"/><feOffset dy="3"/><feComponentTransfer><feFuncA type="linear" slope=".09"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#546078"/></marker>
+  <marker id="back" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#7755A4"/></marker>
+</defs>
+<rect x="1" y="1" width="1198" height="498" rx="16" fill="#FAFBFC" stroke="#E2E8F0" stroke-width="1.5"/>
+<g font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace" font-size="14" fill="#675383">
+  <text x="38" y="46">G04 / WORKFLOW</text><text x="1162" y="46" text-anchor="end">PIL + NUMPY + SCIPY</text>
+</g>
+<text x="36" y="90" fill="#23283E" font-size="36" font-weight="700">From raster figure to verified labels</text>
+<path d="M36 110H1164" stroke="#D9D6E2"/>
+<g fill="#FFF" stroke="#DFDBE7" filter="url(#lift)">
+  <rect x="36" y="132" width="348" height="180" rx="12"/><rect x="426" y="132" width="348" height="180" rx="12"/><rect x="816" y="132" width="348" height="180" rx="12"/>
+</g>
+<g font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace" font-size="14" font-weight="700">
+  <text x="56" y="159" fill="#69508B">01 / INSPECT</text><text x="446" y="159" fill="#246873">02 / EDIT</text><text x="836" y="159" fill="#935C22">03 / VERIFY</text>
+</g>
+<g font-size="23" fill="#23283E" font-weight="650">
+  <text x="56" y="191">Lock the language</text><text x="446" y="191">Patch the label</text><text x="836" y="191">Read the result</text>
+</g>
+<g font-size="16" fill="#4C586B">
+  <text x="56" y="217">Map each term and font rule.</text><text x="446" y="217">Use the image tool or a PIL patch.</text><text x="836" y="217">Check pixels and read back labels.</text>
+</g>
+<rect x="56" y="232" width="205" height="26" rx="6" fill="#F0E9FB"/><rect x="446" y="232" width="196" height="26" rx="6" fill="#DFF2F1"/><rect x="836" y="232" width="212" height="26" rx="6" fill="#FAEFDB"/>
+<g font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace" font-size="14">
+  <text x="71" y="250" fill="#654885">inspect_case.py</text><text x="461" y="250" fill="#155D62">edit_figure.py</text><text x="851" y="250" fill="#794A20">verify_figure.py</text>
+  <g fill="#465263">
+    <text x="56" y="280">inspect_g04.py</text><text x="56" y="298">build_edit_plan.py</text>
+    <text x="446" y="280">patch_label_pil.py</text><text x="836" y="280">verify_g04.py</text>
+  </g>
+</g>
+<g fill="none" stroke="#546078" stroke-width="2" marker-end="url(#arrow)">
+  <path d="M386 211H420"/><path d="M776 211H810"/><path d="M1115 313V371"/>
+</g>
+<text x="37" y="346" fill="#626578" font-size="14">Tinted chip = stage alias</text>
+<path d="M949 313V340H591V316" fill="none" stroke="#7755A4" stroke-width="2" marker-end="url(#back)"/>
+<rect x="610" y="327" width="317" height="26" rx="13" fill="#F0EAF7"/>
+<text x="768" y="345" text-anchor="middle" font-size="14" fill="#634783">Retry the failed label · up to 3 rounds</text>
+<text x="1130" y="346" fill="#51536D" font-size="14">Pass</text>
+<rect x="36" y="376" width="1128" height="90" rx="12" fill="#25283D"/>
+<g fill="#F3EFFF"><text x="57" y="405" font-size="13" letter-spacing="1.4">OUTPUT CONTRACT</text><text x="56" y="439" font-size="22" font-weight="600">Figure + per-label evidence</text></g>
+<path d="M435 394V448" stroke="#535771"/>
+<g font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace" font-size="15">
+  <text x="460" y="415" fill="#D6C6ED">write_g04_outputs.py</text><text x="460" y="443" fill="#F5F3FA">figure.png</text><text x="621" y="443" fill="#F5F3FA">labels_check.json</text><text x="854" y="443" fill="#F5F3FA">result.json</text>
+</g>
+</svg>
